@@ -1,3 +1,5 @@
+<img src="docs/app-icon.png" width="96" height="96" alt="云渡应用图标">
+
 # 云渡 · Yundu
 
 macOS 原生按应用代理启动台。选好本机的代理客户端，从一个窗口启动 Codex、Claude、Gemini、Antigravity 和自己添加的 App，也可以在断开代理前逐个退出。云渡使用你已有的代理服务，账号和节点由对应客户端管理。
