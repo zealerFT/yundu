@@ -1,0 +1,16 @@
+.build/
+dist/
+.DS_Store
+.env*
+*.log
+*.key
+*.pem
+*.p12
+*.mobileprovision
+*.xcuserstate
+*.app/
+*.pkg
+*.zip
+docs/ai-dev/
+docs/network-flow.*
+__pycache__/

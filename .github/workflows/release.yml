@@ -1,0 +1,32 @@
+name: macOS Release
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Verify tag and test relay
+        run: |
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Packaging/Info.plist)
+          test "$GITHUB_REF_NAME" = "v$version"
+          test -s "releases/$GITHUB_REF_NAME.md"
+          (cd Wire && go test ./...)
+      - name: Build universal package
+        run: |
+          ./build.sh --universal
+          bash scripts/verify-release.sh
+      - name: Create release with verified files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          asset="dist/Yundu-${GITHUB_REF_NAME#v}-macOS-universal.zip"
+          gh release create "$GITHUB_REF_NAME" "$asset" dist/SHA256SUMS.txt --verify-tag --title "云渡 $GITHUB_REF_NAME" --notes-file "releases/$GITHUB_REF_NAME.md"
