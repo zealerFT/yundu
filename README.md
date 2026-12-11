@@ -1,4 +1,6 @@
-<img src="docs/app-icon.png" width="96" height="96" alt="云渡应用图标">
+<p align="center">
+  <img src="docs/app-icon.png" width="96" height="96" alt="云渡应用图标">
+</p>
 
 # 云渡 · Yundu
 
