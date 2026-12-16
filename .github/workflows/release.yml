@@ -3,7 +3,7 @@ on:
   push:
     tags: ['v*.*.*']
     branches: [main]
-    paths: ['.github/workflows/release.yml']
+    paths: ['.github/workflows/release.yml', 'releases/*.md']
   workflow_dispatch:
 
 permissions:
@@ -18,16 +18,25 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Select an unpublished version tag
+      - name: Sync revised notes or select an unpublished version tag
         id: version
         env:
           GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
         run: |
           version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Packaging/Info.plist)
           tag="v$version"
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "$tag"; fi
           git show-ref --verify --quiet "refs/tags/$tag" || exit 0
-          if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            notes="releases/$tag.md"
+            if [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_EVENT_NAME" == push && -s "$notes" ]] &&
+               git rev-parse --verify --quiet "$BEFORE^{commit}" >/dev/null &&
+               ! git diff --quiet "$BEFORE" "$GITHUB_SHA" -- "$notes"; then
+              gh release edit "$tag" --notes-file "$notes"
+            fi
+            exit 0
+          fi
           git checkout --detach "refs/tags/$tag"
           test -s "releases/$tag.md"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"

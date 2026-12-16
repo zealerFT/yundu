@@ -12,5 +12,6 @@ dist/
 *.pkg
 *.zip
 docs/ai-dev/
+docs/screenshots/
 docs/network-flow.*
 __pycache__/
