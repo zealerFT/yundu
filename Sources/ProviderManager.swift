@@ -33,11 +33,15 @@ struct ProviderManager: View {
 
     private var list: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Picker("下次启动时默认选中", selection: Binding(get: { model.catalog.startup.id }, set: { id in
-                do { try model.setDefaultProvider(id) } catch { note = error.localizedDescription }
-            })) {
-                ForEach(model.catalog.all) { choice in Text(choice.name).tag(choice.id) }
-            }.pickerStyle(.menu)
+            if model.catalog.all.isEmpty {
+                Text("尚未配置代理客户端。").foregroundStyle(.secondary)
+            } else {
+                Picker("下次启动时默认选中", selection: Binding(get: { model.catalog.startup.id }, set: { id in
+                    do { try model.setDefaultProvider(id) } catch { note = error.localizedDescription }
+                })) {
+                    ForEach(model.catalog.all) { choice in Text(choice.name).tag(choice.id) }
+                }.pickerStyle(.menu)
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(model.catalog.all) { choice in
@@ -48,7 +52,7 @@ struct ProviderManager: View {
                                 Text(choice.endpointSummary).font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            if choice.builtIn { Text("内置").font(.caption).foregroundStyle(.secondary) }
+                            if choice.profile != nil { Text("本机预设").font(.caption).foregroundStyle(.secondary) }
                             else {
                                 Button("编辑") { prepare(choice, editing: true) }
                                 Button { do { try model.removeProvider(choice); note = "" } catch { note = error.localizedDescription } } label: { Image(systemName: "minus.circle") }.help("移除 \(choice.name)")

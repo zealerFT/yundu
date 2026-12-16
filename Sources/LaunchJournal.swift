@@ -20,7 +20,7 @@ struct LaunchAttempt: Codable, Identifiable {
     let id: UUID
     let started: Date
     let subject: String
-    let provider: String
+    var provider: String
     let mode: String
     let version: String
     let system: String
@@ -63,13 +63,16 @@ final class LaunchJournal: ObservableObject {
         self.defaults = defaults
         var saved = defaults.data(forKey: Self.key).flatMap { try? JSONDecoder().decode([LaunchAttempt].self, from: $0) } ?? []
         saved = Array(saved.prefix(Self.attemptLimit))
-        for index in saved.indices where saved[index].state == .running { saved[index].state = .interrupted }
+        for index in saved.indices {
+            saved[index].provider = "本机代理"
+            if saved[index].state == .running { saved[index].state = .interrupted }
+        }
         attempts = saved
     }
 
     func begin(_ target: AppTarget?, provider: Provider, mode: RoutingMode, action: String = "启动") -> LaunchTrace {
         let name = target.flatMap { target in AppTarget.presets.first(where: { $0.id == target.id })?.name ?? "自定义 App" }
-        let vpn = Provider.builtIns.first(where: { $0.id == provider.id })?.name ?? "自定义 VPN"
+        let vpn = "本机代理"
         let os = ProcessInfo.processInfo.operatingSystemVersion
         let report = LaunchAttempt(id: UUID(), started: Date(), subject: "\(action)\(name.map { " · " + $0 } ?? "")", provider: vpn,
                                    mode: mode.dedicatedApp.map { "\($0.name) 专用" } ?? (mode == .transparent ? "清单强制接管" : "按应用启动"),

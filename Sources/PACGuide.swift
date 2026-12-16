@@ -85,7 +85,7 @@ struct PACReport: Codable {
     static func rules(_ sites: [PACSite], for provider: Provider) -> String {
         var seen = Set<String>()
         return sites.filter { $0.use != .dedicated && seen.insert($0.host).inserted }
-            .map { provider.builtIn ? "||\($0.host)^" : $0.host }.joined(separator: "\n")
+            .map { provider.profile != nil ? "||\($0.host)^" : $0.host }.joined(separator: "\n")
     }
 }
 
@@ -104,7 +104,7 @@ enum PACInspector {
               let number = (value[kCFProxyPortNumberKey as String] as? NSNumber)?.intValue, (1...65535).contains(number) else { return .unknown }
         guard ProviderDiscovery.local.contains(host.lowercased()) else { return .other }
         let port = type == (kCFProxyTypeSOCKS as String) ? provider.socks : provider.http
-        guard let port else { return provider.builtIn ? .other : .unknown }
+        guard let port else { return provider.profile != nil ? .other : .unknown }
         return port == number ? .selected : .other
     }
 

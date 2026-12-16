@@ -43,8 +43,7 @@ struct PACGuideView: View {
     private var checking: Bool { advisor.checking.contains(advisor.selectedApp) }
     private var missing: [PACSite] { report?.missingLogin(advisor.selectedApp) ?? [] }
     private var instructions: String {
-        if provider.id == Provider.verified.id { return "在真实代理菜单栏选择「编辑 PAC 用户规则…」，把规则另起一行粘贴并保存，再回这里点「重新检查」。已有 @@ 直连例外时，先检查是否覆盖同一域名。" }
-        if provider.id == Provider.west.id { return "将规则逐行加入西部世界 VPN 的 PAC 用户规则并保存。按客户端提示重新连接，再点「重新检查」。" }
+        if provider.profile != nil { return "将规则逐行加入所选客户端的 PAC 用户规则并保存，再点「重新检查」。已有 @@ 直连例外时，先检查是否覆盖同一域名。" }
         return "复制域名后，在所选 VPN 的分流设置中指定代理出口，保存后重新检查。域名格式可按客户端要求转换。"
     }
 

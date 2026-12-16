@@ -16,7 +16,7 @@ struct AppProcessScope: Hashable, Sendable {
     let kernelRoot: String
 
     init?(_ app: AppTarget, excluding providers: [Provider]) {
-        let reserved = [Engine.id, "local.proxylaunchpad.mac", "local.codex.proxy", Bundle.main.bundleIdentifier].compactMap { $0 }
+        let reserved = [Engine.id, "local.proxylaunchpad.mac", Bundle.main.bundleIdentifier].compactMap { $0 } + LocalProviderSettings.current.reservedIDs
         guard !reserved.contains(app.id), !providers.contains(where: { $0.id == app.id }),
               let url = app.url?.resolvingSymlinksInPath(), url.pathExtension.lowercased() == "app",
               let bundle = Bundle(url: url), bundle.bundleIdentifier == app.id,

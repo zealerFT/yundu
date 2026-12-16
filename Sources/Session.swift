@@ -242,7 +242,7 @@ final class RoutingSession {
     var hasChildren: Bool { wire?.process.isRunning == true || engine?.process.isRunning == true || geminiPeer?.hasChildren == true }
     var bridgeError: String? { engine?.lastError }
 
-    init(_ provider: Provider, _ targets: [AppTarget], mode: RoutingMode = .application, providers: [Provider] = Provider.builtIns) {
+    init(_ provider: Provider, _ targets: [AppTarget], mode: RoutingMode = .application, providers: [Provider] = []) {
         self.provider = provider
         self.targets = targets.filter(mode.allows)
         self.mode = mode

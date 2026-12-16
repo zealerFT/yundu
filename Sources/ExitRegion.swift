@@ -27,7 +27,7 @@ enum ExitRegion {
     }
 
     static func needsConfirmation(_ code: String, provider: Provider) -> Bool {
-        warningLocation(for: code) != nil || provider.id == Provider.verified.id
+        warningLocation(for: code) != nil || provider.profile?.confirmEveryLaunch == true
     }
 
     static func query(port: Int, scheme: String, run: ([String]) -> (code: Int32, output: String) = { Commands.sync("/usr/bin/curl", $0) }) -> String? {
@@ -98,7 +98,7 @@ final class LaunchRegionCheck {
             }
             guard ExitRegion.needsConfirmation(code, provider: provider) else { return }
             let warning = ExitRegion.warningLocation(for: code)
-            let title = warning.map { "当前代理出口为\($0)" } ?? "请核对「真实代理」当前节点"
+            let title = warning.map { "当前代理出口为\($0)" } ?? "请核对当前代理节点"
             let message = warning != nil
                 ? "\(target.name) 可能根据网络地区限制登录或使用。若这不是你要用的线路，请取消启动，切换节点后重试。"
                 : "实测出口：\(ExitRegion.label(code))。云渡无法读取当前节点名称，请确认你没有误选中国香港或中国澳门线路。"

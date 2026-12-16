@@ -13,5 +13,6 @@ dist/
 *.zip
 docs/ai-dev/
 docs/screenshots/
+Providers.json
 docs/network-flow.*
 __pycache__/

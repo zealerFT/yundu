@@ -3,20 +3,48 @@ import Darwin
 import Foundation
 import SystemConfiguration
 
+struct LocalProviderSettings: Decodable {
+    let reservedIDs: [String]
+    let providers: [Provider]
+
+    static let current: Self = {
+        let empty = Self(reservedIDs: [], providers: [])
+        guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
+              let data = try? Data(contentsOf: support.appendingPathComponent("local.proxylaunchpad.mac/Providers.json")),
+              let settings = try? JSONDecoder().decode(Self.self, from: data),
+              Set(settings.providers.map(\.id)).count == settings.providers.count,
+              settings.providers.allSatisfy({ provider in
+                  guard let profile = provider.profile, provider.primary != nil,
+                        !settings.reservedIDs.contains(provider.id), ProviderCatalog.valid(provider) else { return false }
+                  let components = profile.supportFolders + profile.httpHelpers + profile.socksHelpers + [profile.resourceFolder].compactMap { $0 }
+                  return components.allSatisfy { !$0.isEmpty && !$0.contains("/") && $0 != "." && $0 != ".." }
+              }) else { return empty }
+        return settings
+    }()
+}
+
 struct Provider: Identifiable, Codable, Equatable {
+    struct Profile: Codable, Equatable {
+        var legacyKey: String?
+        let pac: Int
+        let confirmEveryLaunch: Bool
+        var resourceFolder: String?
+        let supportFolders: [String]
+        let httpHelpers: [String]
+        let socksHelpers: [String]
+    }
+
     let client: AppTarget
     var http: Int?
     var socks: Int?
+    var profile: Profile?
 
-    static let verified = Self(client: AppTarget(id: "local.verified-proxy.mac", name: "真实代理", path: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/真实代理.app").path), http: 11888, socks: 11886)
-    static let west = Self(client: AppTarget(id: "com.wwss.WWSS", name: "西部世界VPN", path: "/Applications/西部世界VPN.app"), http: 10888, socks: 10886)
-    static let builtIns: [Self] = [.verified, .west]
+    static let unconfigured = Self(client: AppTarget(id: "", name: "添加 VPN…", path: ""))
     var id: String { bundleID }
     var bundleID: String { client.id }
     var name: String { client.name }
-    var url: URL? { client.url }
-    var builtIn: Bool { Self.builtIns.contains { $0.id == id } }
-    var pac: Int? { id == Self.verified.id ? 11889 : id == Self.west.id ? 10889 : nil }
+    var url: URL? { id.isEmpty ? nil : client.url }
+    var pac: Int? { profile?.pac }
     var ports: [Int] { [http, socks, pac].compactMap { $0 } }
     var primary: Int? { http ?? socks }
     func relayArguments(mode: RoutingMode, ownedSOCKS: Bool) -> [String] {
@@ -30,19 +58,16 @@ struct Provider: Identifiable, Codable, Equatable {
 
     func owns(_ executable: String, port: Int) -> Bool {
         let path = URL(fileURLWithPath: executable).resolvingSymlinksInPath().path
-        guard let root = url?.resolvingSymlinksInPath().path else { return false }
-        if id == Self.verified.id {
-            if port == pac { return path == root + "/Contents/MacOS/VerifiedProxy" }
-            return path == root + "/Contents/Resources/engines/" + (port == http ? "privoxy" : "trojan")
-        }
-        if id == Self.west.id {
-            let support = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support").path
-            let roots = [root + "/Contents/Resources/", support + "/WWSS/", support + "/WestWorldSS4/"]
-            let name = (path as NSString).lastPathComponent
-            if port == pac && path == root + "/Contents/MacOS/WestWorldSS" { return true }
-            return roots.contains(where: path.hasPrefix) && (port == http ? name == "privoxy" : ["trojan", "ss-local", "privoxy"].contains(name))
-        }
-        return path.hasPrefix(root + "/Contents/")
+        guard let app = url?.resolvingSymlinksInPath() else { return false }
+        guard let profile else { return path.hasPrefix(app.path + "/Contents/") }
+        if port == profile.pac { return path == Bundle(url: app)?.executableURL?.resolvingSymlinksInPath().path }
+        let name = (path as NSString).lastPathComponent
+        let helpers = port == http ? profile.httpHelpers : port == socks ? profile.socksHelpers : []
+        guard helpers.contains(name) else { return false }
+        let resources = app.path + "/Contents/Resources/"
+        if let folder = profile.resourceFolder { return path == resources + folder + "/" + name }
+        let support = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support").path
+        return path.hasPrefix(resources) || profile.supportFolders.contains { path.hasPrefix(support + "/" + $0 + "/") }
     }
 
     func owns(pid: Int32, port: Int) -> Bool {
@@ -52,7 +77,7 @@ struct Provider: Identifiable, Codable, Equatable {
             if proc_pidpath(current, &path, UInt32(path.count)) > 0, owns(String(cString: path), port: port) { return true }
             var info = proc_bsdinfo()
             let size = Int32(MemoryLayout<proc_bsdinfo>.stride)
-            guard !builtIn, proc_pidinfo(current, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_ppid < UInt32(Int32.max) else { return false }
+            guard profile == nil, proc_pidinfo(current, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_ppid < UInt32(Int32.max) else { return false }
             current = Int32(info.pbi_ppid)
         }
         return false
@@ -79,33 +104,41 @@ struct ProviderCatalog {
         var defaultID: String
     }
     private var saved: Saved
+    private let presets: [Provider]
     static let key = "vpnCatalog.v1"
-    var all: [Provider] { Provider.builtIns + saved.custom }
-    var startup: Provider { find(saved.defaultID) ?? .verified }
+    var all: [Provider] { presets + saved.custom }
+    var startup: Provider { find(saved.defaultID) ?? all.first ?? .unconfigured }
     func find(_ id: String) -> Provider? { all.first { $0.id == id } }
 
-    init(_ defaults: UserDefaults) {
-        let previous: Provider = defaults.string(forKey: "provider") == "west" ? .west : .verified
-        saved = Saved(custom: [], defaultID: previous.id)
+    init(_ defaults: UserDefaults, presets: [Provider] = LocalProviderSettings.current.providers) {
+        self.presets = presets
+        let previous = defaults.string(forKey: "provider").flatMap { key in presets.first { $0.profile?.legacyKey == key } }
+        saved = Saved(custom: [], defaultID: previous?.id ?? presets.first?.id ?? "")
         guard let data = defaults.data(forKey: Self.key), let stored = try? JSONDecoder().decode(Saved.self, from: data) else { return }
-        for candidate in stored.custom where find(candidate.id) == nil && Self.valid(candidate) { saved.custom.append(candidate) }
-        saved.defaultID = find(stored.defaultID)?.id ?? Provider.verified.id
+        for candidate in stored.custom where find(candidate.id) == nil && validCustom(candidate) { saved.custom.append(candidate) }
+        if find(stored.defaultID) != nil { saved.defaultID = stored.defaultID }
     }
 
     static func valid(_ candidate: Provider) -> Bool {
-        !candidate.builtIn && ![Engine.id, "local.proxylaunchpad.mac", "local.codex.proxy"].contains(candidate.id) &&
-        AppTarget.safePattern(candidate.id) && candidate.client.path.hasPrefix("/") &&
+        ![Engine.id, "local.proxylaunchpad.mac"].contains(candidate.id) &&
+        AppTarget.safePattern(candidate.id) && (candidate.client.path as NSString).expandingTildeInPath.hasPrefix("/") &&
         (candidate.client.path as NSString).pathExtension.lowercased() == "app" &&
         candidate.ports.allSatisfy { (1...65535).contains($0) }
     }
 
+    private func validCustom(_ candidate: Provider) -> Bool {
+        candidate.profile == nil && !presets.contains { $0.id == candidate.id } &&
+        !LocalProviderSettings.current.reservedIDs.contains(candidate.id) && Self.valid(candidate)
+    }
+
     mutating func put(_ candidate: Provider, editing: Bool) throws {
-        guard Self.valid(candidate) else { throw LaunchIssue("请选择其他 VPN 客户端，并核对本机端口。") }
+        guard validCustom(candidate) else { throw LaunchIssue("请选择其他 VPN 客户端，并核对本机端口。") }
         if let index = saved.custom.firstIndex(where: { $0.id == candidate.id }) {
             guard editing else { throw LaunchIssue("这个 VPN 已在清单中，可直接编辑。") }
             saved.custom[index] = candidate
         } else {
             guard !editing else { throw LaunchIssue("该 VPN 已经移除。") }
+            if all.isEmpty { saved.defaultID = candidate.id }
             saved.custom.append(candidate)
         }
     }
@@ -115,7 +148,7 @@ struct ProviderCatalog {
     }
     mutating func remove(_ id: String) {
         saved.custom.removeAll { $0.id == id }
-        if find(saved.defaultID) == nil { saved.defaultID = Provider.verified.id }
+        if find(saved.defaultID) == nil { saved.defaultID = all.first?.id ?? "" }
     }
     func persist(_ defaults: UserDefaults) throws { defaults.set(try JSONEncoder().encode(saved), forKey: Self.key) }
 }
@@ -130,7 +163,7 @@ enum ProviderDiscovery {
                   let number = (settings[key + "Port"] as? NSNumber)?.intValue, (1...65535).contains(number), owns(number) else { return nil }
             return number
         }
-        return Provider(client: provider.client, http: port("HTTPS") ?? port("HTTP"), socks: port("SOCKS"))
+        return Provider(client: provider.client, http: port("HTTPS") ?? port("HTTP"), socks: port("SOCKS"), profile: provider.profile)
     }
 
     static func discover(_ provider: Provider) -> Provider {

@@ -35,20 +35,24 @@ struct LaunchWindow: View {
             }
             HStack(spacing: 12) {
                 Text("VPN").font(.headline)
-                Menu {
-                    Picker("当前 VPN", selection: Binding(get: { model.provider.id }, set: { id in
-                        if let choice = model.catalog.find(id) { model.select(choice) }
-                    })) {
-                        ForEach(model.catalog.all) { choice in
-                            Text(choice.id == model.catalog.startup.id ? "\(choice.name)（默认）" : choice.name).tag(choice.id)
-                        }
-                    }.pickerStyle(.inline).disabled(model.controlsLocked)
-                    Divider()
-                    Button("管理 VPN…") { showProviders = true }
-                } label: { Text(model.provider.name) }
-                .accessibilityLabel("VPN 线路，\(model.provider.name)").frame(maxWidth: 265)
+                if model.catalog.all.isEmpty {
+                    Button { showProviders = true } label: { Label("添加 VPN…", systemImage: "plus") }
+                } else {
+                    Menu {
+                        Picker("当前 VPN", selection: Binding(get: { model.provider.id }, set: { id in
+                            if let choice = model.catalog.find(id) { model.select(choice) }
+                        })) {
+                            ForEach(model.catalog.all) { choice in
+                                Text(choice.id == model.catalog.startup.id ? "\(choice.name)（默认）" : choice.name).tag(choice.id)
+                            }
+                        }.pickerStyle(.inline).disabled(model.controlsLocked)
+                        Divider()
+                        Button("管理 VPN…") { showProviders = true }
+                    } label: { Text(model.provider.name) }
+                    .accessibilityLabel("VPN 线路，\(model.provider.name)").frame(maxWidth: 265)
+                }
                 Spacer()
-                PACEntry(advisor: model.pac) { openPAC(model.pac.lastLaunchApp ?? model.pac.selectedApp) }
+                PACEntry(advisor: model.pac) { openPAC(model.pac.lastLaunchApp ?? model.pac.selectedApp) }.disabled(model.catalog.all.isEmpty)
             }
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 7) {
@@ -64,7 +68,7 @@ struct LaunchWindow: View {
                     } else if model.hasError && model.retryGeminiTarget != nil {
                         Button("重试 Gemini 连接") { model.retryGemini() }
                     } else { Button("验证连接") { model.request(nil) } }
-                }.disabled(model.exitingAppID != nil)
+                }.disabled(model.exitingAppID != nil || model.catalog.all.isEmpty)
                 Text(model.detail).font(.callout).foregroundStyle(model.hasError ? Color.primary : .secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 if let id = model.pacPausedApp, model.hasError {
                     Button("查看 PAC 配置") { openPAC(id) }
@@ -120,7 +124,7 @@ struct LaunchWindow: View {
             }
             Spacer()
             Button { model.request(app) } label: { Label(action.rawValue, systemImage: action == .running ? "checkmark" : "arrow.up.forward").frame(minWidth: 49) }
-                .disabled(model.controlsLocked || !action.available).accessibilityLabel("\(app.name)，\(action.rawValue)")
+                .disabled(model.controlsLocked || model.catalog.all.isEmpty || !action.available).accessibilityLabel("\(app.name)，\(action.rawValue)")
             if model.offersForceQuit(app) {
                 Button("强制退出…") { model.quitApp(app, force: true) }.disabled(!model.canQuit(app))
                     .accessibilityLabel("强制退出 \(app.name)")
@@ -130,8 +134,8 @@ struct LaunchWindow: View {
             }
             Menu {
                 if model.offersForceQuit(app) { Button("再次请求正常退出") { model.quitApp(app) }.disabled(!model.canQuit(app)) }
-                if !PACSite.sites(for: app.id).isEmpty { Button("检查 PAC 配置…") { openPAC(app.id) } }
-                if app.id == AppTarget.claudeID { Button("检查登录环境（不启动 Claude）") { model.checkClaudeLogin(app) }.disabled(model.controlsLocked) }
+                if !model.catalog.all.isEmpty && !PACSite.sites(for: app.id).isEmpty { Button("检查 PAC 配置…") { openPAC(app.id) } }
+                if app.id == AppTarget.claudeID { Button("检查登录环境（不启动 Claude）") { model.checkClaudeLogin(app) }.disabled(model.controlsLocked || model.catalog.all.isEmpty) }
                 if AppTarget.callbacks[app.id] != nil { Button("修复登录回跳") { model.fixCallback(app) } }
                 if let url = app.url { Button("在 Finder 中显示") { NSWorkspace.shared.activateFileViewerSelecting([url]) } }
                 Button("从清单移除") { model.remove(app) }.disabled(!model.mayEditProviders)
@@ -158,7 +162,7 @@ struct LaunchWindow: View {
                 Button("安装网络组件（ProxyBridge）") { model.showInstaller() }
             }
             if let date = model.checked { Text("上次验证 \(date.formatted(date: .omitted, time: .standard))").foregroundStyle(.secondary) }
-            Button("打开\(model.provider.name)") { model.showProvider() }
+            if !model.catalog.all.isEmpty { Button("打开\(model.provider.name)") { model.showProvider() } }
             Button("网络扩展设置") { model.openSettings() }
         }.padding(18).frame(width: 330)
     }
@@ -174,7 +178,7 @@ struct TrayMenu: View {
         Divider()
         ForEach(model.apps) { target in
             let action = model.launchAction(target)
-            Button("\(target.name) · \(action.rawValue)") { openWindow(id: "launchpad"); model.request(target) }.disabled(model.controlsLocked || !action.available)
+            Button("\(target.name) · \(action.rawValue)") { openWindow(id: "launchpad"); model.request(target) }.disabled(model.controlsLocked || model.catalog.all.isEmpty || !action.available)
         }
         Menu("退出应用") {
             ForEach(model.apps) { target in

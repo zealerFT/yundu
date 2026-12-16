@@ -399,14 +399,7 @@ func main() {
 	case len(os.Args) == 4 && (os.Args[1] == "serve" || os.Args[1] == "serve-gemini"):
 		err = runGateway(os.Args[2], os.Args[3], os.Args[1] == "serve-gemini")
 	case len(os.Args) == 3 && os.Args[1] == "serve":
-		socksPort := "0"
-		switch os.Args[2] {
-		case "11888":
-			socksPort = "11886"
-		case "10888":
-			socksPort = "10886"
-		}
-		err = runGateway(os.Args[2], socksPort, false)
+		err = runGateway(os.Args[2], "0", false)
 	case len(os.Args) == 3 && os.Args[1] == "probe":
 		err = probe("tcp4", os.Args[2])
 	case len(os.Args) == 3 && os.Args[1] == "probe-udp":

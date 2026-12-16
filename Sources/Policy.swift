@@ -19,7 +19,7 @@ struct AppTarget: Codable, Identifiable, Hashable {
     let name: String
     let path: String
     var url: URL? {
-        let saved = URL(fileURLWithPath: path)
+        let saved = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
         if Bundle(url: saved)?.bundleIdentifier == id { return saved }
         return NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)
     }
@@ -38,7 +38,7 @@ struct AppTarget: Codable, Identifiable, Hashable {
         guard url.pathExtension.lowercased() == "app", let bundle = Bundle(url: url),
               let id = bundle.bundleIdentifier, bundle.executableURL != nil,
               safePattern(url.path), safePattern(id),
-              !([Engine.id, "local.proxylaunchpad.mac", "local.codex.proxy"] + Provider.builtIns.map(\.bundleID)).contains(id) else {
+              !([Engine.id, "local.proxylaunchpad.mac"] + LocalProviderSettings.current.reservedIDs + LocalProviderSettings.current.providers.map(\.id)).contains(id) else {
             throw LaunchIssue("请选择要使用代理的 macOS 应用本体。路径和标识须能作为精确匹配规则。")
         }
         let name = presets.first(where: { $0.id == id })?.name ?? url.deletingPathExtension().lastPathComponent
@@ -133,7 +133,7 @@ struct RoutePlan {
     let blockedPorts: [Int]
     var ruleCount: Int { 3 + (blockedPorts.isEmpty ? 0 : 1) + (geminiDNS ? 1 : 0) }
     var proxyCount: Int { udp || geminiDNS ? 2 : 1 }
-    init(provider: Provider, apps: [AppTarget], port: Int, udp: Bool = false, geminiDNS: Bool = false, providers: [Provider] = Provider.builtIns, probe: URL = Engine.probe, probeID: String = "local.proxylaunchpad.probe") throws {
+    init(provider: Provider, apps: [AppTarget], port: Int, udp: Bool = false, geminiDNS: Bool = false, providers: [Provider] = [], probe: URL = Engine.probe, probeID: String = "local.proxylaunchpad.probe") throws {
         if geminiDNS && (udp || apps.map(\.id) != [AppTarget.geminiID]) { throw LaunchIssue("专用 DNS 仅适用于 Gemini 单应用会话。") }
         var patterns = Set<String>()
         for target in apps {

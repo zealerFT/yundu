@@ -3,11 +3,21 @@ import Combine
 import Foundation
 import CFNetwork
 
+private extension Provider {
+    static let sampleOne = Self(client: AppTarget(id: "org.example.one", name: "Sample One", path: "/tmp/One.app"), http: 32101, socks: 32102,
+                                profile: Profile(pac: 32103, confirmEveryLaunch: true, supportFolders: [], httpHelpers: ["http"], socksHelpers: ["socks"]))
+    static let sampleTwo = Self(client: AppTarget(id: "org.example.two", name: "Sample Two", path: "/tmp/Two.app"), http: 32201, socks: 32202,
+                                profile: Profile(legacyKey: "sample-two", pac: 32203, confirmEveryLaunch: false, supportFolders: [], httpHelpers: ["http"], socksHelpers: ["socks"]))
+    static let samples = [sampleOne, sampleTwo]
+}
+
 @main enum PolicyTests {
     @MainActor static func main() async throws {
         if CommandLine.arguments.dropFirst().first == "--pac-report" { exit(PACInspector.runHelper()) }
         if CommandLine.arguments.dropFirst().first == "--region-fixtures" {
             try await checkLaunchRegion()
+            try checkPublicDefaults()
+            checkPACGuide()
             return
         }
         if CommandLine.arguments.dropFirst().first == "--claude-https-fixture" {
@@ -21,8 +31,10 @@ import CFNetwork
             return
         }
         if CommandLine.arguments.dropFirst().first == "--read-claude-login" {
-            try RouteChecks.inspect(.verified, systemRouting: false)
-            print(try await ClaudeLoginCheck.inspect(provider: .verified, port: Provider.verified.http!, trace: .silent).summary)
+            let provider = ProviderCatalog(.standard).startup
+            guard let port = provider.http else { throw LaunchIssue("未配置 HTTP 端口。") }
+            try RouteChecks.inspect(provider, systemRouting: false)
+            print(try await ClaudeLoginCheck.inspect(provider: provider, port: port, trace: .silent).summary)
             return
         }
         if CommandLine.arguments.count == 4 && CommandLine.arguments[1] == "--guard-fixture" {
@@ -41,19 +53,20 @@ import CFNetwork
         }
         func check(_ value: Bool, _ reason: String) { if !value { fatalError(reason) } }
         try await checkLaunchRegion()
-        let verifiedPAC: [String: Any] = ["ProxyAutoConfigEnable": 1, "ProxyAutoConfigURLString": "http://127.0.0.1:11889/proxy.pac?revision=123"]
-        check(!RouteChecks.proxyConflict(verifiedPAC, .verified), "selected PAC")
-        check(RouteChecks.proxyConflict(verifiedPAC, .west), "other provider PAC")
-        check(RouteChecks.proxyConflict(["__SCOPED__": ["en0": verifiedPAC]], .west), "scoped PAC")
-        check(RouteChecks.proxyConflict(["HTTPEnable": 1, "HTTPProxy": "elsewhere", "HTTPPort": 10888], .west), "external proxy")
-        check(RouteChecks.proxyConflict(["ProxyAutoDiscoveryEnable": 1], .verified), "unbounded discovery")
-        check(!RouteChecks.proxyConflict([:], .west), "proxy disabled")
+        try checkPublicDefaults()
+        let samplePAC: [String: Any] = ["ProxyAutoConfigEnable": 1, "ProxyAutoConfigURLString": "http://127.0.0.1:32103/proxy.pac?revision=123"]
+        check(!RouteChecks.proxyConflict(samplePAC, .sampleOne), "selected PAC")
+        check(RouteChecks.proxyConflict(samplePAC, .sampleTwo), "other provider PAC")
+        check(RouteChecks.proxyConflict(["__SCOPED__": ["en0": samplePAC]], .sampleTwo), "scoped PAC")
+        check(RouteChecks.proxyConflict(["HTTPEnable": 1, "HTTPProxy": "elsewhere", "HTTPPort": 32201], .sampleTwo), "external proxy")
+        check(RouteChecks.proxyConflict(["ProxyAutoDiscoveryEnable": 1], .sampleOne), "unbounded discovery")
+        check(!RouteChecks.proxyConflict([:], .sampleTwo), "proxy disabled")
         check(!AppTarget.safePattern("/Applications/A;*.app"), "pattern delimiter")
         let browser = try AppTarget.pick(URL(fileURLWithPath: "/Applications/Google Chrome.app"))
-        let single = RoutingSession(.verified, AppTarget.presets + [browser], mode: .geminiOnly)
+        let single = RoutingSession(.sampleOne, AppTarget.presets + [browser], mode: .geminiOnly)
         check(single.targets.map(\.id) == [AppTarget.geminiID], "Gemini only even when Chrome is on the list")
         check(!single.mode.allows(browser) && !single.mode.allows(AppTarget.presets[0]), "other apps blocked in single-app session")
-        let singlePlan = try RoutePlan(provider: .verified, apps: single.targets, port: 24001, geminiDNS: true)
+        let singlePlan = try RoutePlan(provider: .sampleOne, apps: single.targets, port: 24001, geminiDNS: true, providers: Provider.samples)
         let singleProfile = try JSONSerialization.jsonObject(with: singlePlan.json()) as! [String: Any]
         let dnsRules = singleProfile["proxyRules"] as! [[String: Any]]
         let dnsConfigs = singleProfile["proxyConfigs"] as! [[String: Any]]
@@ -62,7 +75,7 @@ import CFNetwork
         check(dnsRules.map { $0["action"] as! String } == ["BLOCK", "launchpad-http", "DIRECT", "launchpad-gemini-dns", "launchpad-http"], "scoped DNS precedes loopback bypass")
         check(dnsRules[1]["targetPorts"] as? String == "53" && dnsRules[1]["protocol"] as? String == "TCP", "TCP DNS includes loopback resolvers")
         check(dnsRules[3]["protocol"] as? String == "UDP" && dnsConfigs.last?["type"] as? String == "socks5" && dnsConfigs.last?["port"] as? Int == 24001, "UDP goes to the application DNS filter")
-        check((try? RoutePlan(provider: .verified, apps: single.targets + [browser], port: 24001, geminiDNS: true)) == nil, "DNS cannot be enabled for the browser")
+        check((try? RoutePlan(provider: .sampleOne, apps: single.targets + [browser], port: 24001, geminiDNS: true)) == nil, "DNS cannot be enabled for the browser")
         var environment = [String: String]()
         RoutingMode.application.configureGeminiResolver(&environment, inheritedDebug: "netdns=cgo")
         check(environment.isEmpty, "normal launch resolver preserved")
@@ -73,14 +86,14 @@ import CFNetwork
         for other in (AppTarget.presets + [browser]).filter({ $0.id != AppTarget.geminiID }) {
             check(!selected.contains(other.id) && !selected.contains(other.id + ".*") && !selected.contains(other.url!.resolvingSymlinksInPath().path + "/*"), "single-app isolation")
         }
-        for provider in Provider.builtIns {
-            let plan = try RoutePlan(provider: provider, apps: AppTarget.presets, port: 24001)
+        for provider in Provider.samples {
+            let plan = try RoutePlan(provider: provider, apps: AppTarget.presets, port: 24001, providers: Provider.samples)
             let data = try plan.json()
             let json = try JSONSerialization.jsonObject(with: data) as! [String: Any]
             let rules = json["proxyRules"] as! [[String: Any]]
             check(rules.count == plan.ruleCount && rules.count == 4, "expected engine rules")
             check(rules.map { $0["action"] as! String } == ["BLOCK", "DIRECT", "BLOCK", "launchpad-http"], "policy order")
-            let other = Provider.builtIns.first { $0.id != provider.id }!
+            let other = Provider.samples.first { $0.id != provider.id }!
             check((rules[0]["targetPorts"] as! String).components(separatedBy: ";").contains(String(other.http!)), "wrong-provider guard")
             check((rules[1]["targetHosts"] as! String).contains("::1") && rules[1]["protocol"] as? String == "TCP", "OAuth callback")
             check(rules[2]["protocol"] as? String == "UDP" && rules[3]["targetHosts"] as? String == "*", "UDP and full TCP coverage")
@@ -89,8 +102,8 @@ import CFNetwork
             for app in AppTarget.presets { check(tokens.contains(app.id) && tokens.contains(app.url!.resolvingSymlinksInPath().path + "/*"), app.name) }
             check(!tokens.contains(browser.id) && !tokens.contains(browser.id + ".*") && !tokens.contains(browser.url!.resolvingSymlinksInPath().path + "/*"), "ordinary browser outside managed rules")
             check(json["dnsEnabled"] as? Bool == false, "existing DNS preserved")
-            check(!provider.owns("/tmp/privoxy", port: provider.http!), "unrelated listener")
-            let udpPlan = try RoutePlan(provider: provider, apps: [], port: 24001, udp: true)
+            check(!provider.owns("/tmp/http", port: provider.http!), "unrelated listener")
+            let udpPlan = try RoutePlan(provider: provider, apps: [], port: 24001, udp: true, providers: Provider.samples)
             let udpJSON = try JSONSerialization.jsonObject(with: udpPlan.json()) as! [String: Any]
             let configs = udpJSON["proxyConfigs"] as! [[String: Any]]
             check(configs.count == 2 && configs.last?["type"] as? String == "socks5", "UDP config")
@@ -136,7 +149,7 @@ import CFNetwork
         let custom = AppTarget(id: suite, name: "private-fixture-name", path: "/tmp/fixture.app")
         enum Outcome { case opened, cancelled, blocked }
         func scenario(_ codes: [String?], _ answers: [Bool], _ expected: Outcome, target: AppTarget = AppTarget.presets[0],
-                      provider: Provider = .verified, shared: Bool = false, serviceRegion: String? = nil) async throws {
+                      provider: Provider = .sampleOne, shared: Bool = false, serviceRegion: String? = nil) async throws {
             let trace = journal.begin(target, provider: provider, mode: shared ? .transparent : .application)
             var samples = codes, choices = answers, opens = 0
             let gate = LaunchRegionCheck(target, provider: provider, trace: trace, detect: { port, scheme in
@@ -150,7 +163,7 @@ import CFNetwork
                 } else if sampled == nil {
                     precondition(action == "重新检测")
                 } else {
-                    precondition(title.contains("真实代理") && message.contains("香港") && message.contains("澳门"))
+                    precondition(title.contains("当前代理节点") && !title.contains(provider.name) && message.contains("香港") && message.contains("澳门"))
                 }
                 return choices.removeFirst()
             })
@@ -165,32 +178,32 @@ import CFNetwork
         }
         for target in AppTarget.presets + [custom] {
             try await scenario(["HK"], [false], .cancelled, target: target)
-            try await scenario(["MO"], [false], .cancelled, target: target, provider: .west)
+            try await scenario(["MO"], [false], .cancelled, target: target, provider: .sampleTwo)
             try await scenario(["HK", "HK"], [true], .opened, target: target)
         }
         try await scenario(["JP"], [false], .cancelled)
-        try await scenario(["JP"], [], .opened, provider: .west)
+        try await scenario(["JP"], [], .opened, provider: .sampleTwo)
         try await scenario([nil], [false], .cancelled)
         try await scenario([nil, "MO", "MO"], [true, true], .opened)
         try await scenario(["HK", nil], [true, false], .cancelled)
         try await scenario(["HK", "MO"], [true], .blocked)
         try await scenario(["JP", "JP", "HK"], [true], .blocked, target: .gemini, shared: true)
         try await scenario(["MO", "MO", "MO"], [true], .opened, target: .gemini, shared: true)
-        try await scenario(["JP", "HK"], [false], .cancelled, target: .claude, provider: .west, shared: true)
-        try await scenario(["JP"], [], .blocked, target: .claude, provider: .west, serviceRegion: "HK")
+        try await scenario(["JP", "HK"], [false], .cancelled, target: .claude, provider: .sampleTwo, shared: true)
+        try await scenario(["JP"], [], .blocked, target: .claude, provider: .sampleTwo, serviceRegion: "HK")
         print("代理出口：通过解析、代理端口、取消、重试、换线、逐次确认和启动次数检查。")
     }
 
     @MainActor static func checkClaudeDedicated(browser: AppTarget) async throws {
         let mode = RoutingMode.claudeOnly
         let all = AppTarget.presets + [browser]
-        let session = RoutingSession(.verified, all, mode: mode)
+        let session = RoutingSession(.sampleOne, all, mode: mode)
         precondition(mode.usesExtension && mode.dedicatedApp?.id == AppTarget.claudeID && session.targets == [.claude])
-        let plan = try RoutePlan(provider: .verified, apps: session.targets, port: 24000)
+        let plan = try RoutePlan(provider: .sampleOne, apps: session.targets, port: 24000)
         let matches = Set(plan.match.components(separatedBy: ";"))
         let root = AppTarget.claude.url!.resolvingSymlinksInPath().path
         precondition(matches == [AppTarget.claudeID, AppTarget.claudeID + ".*", root + "/*", "local.proxylaunchpad.probe", Engine.probe.resolvingSymlinksInPath().path])
-        precondition(!plan.geminiDNS && Provider.verified.relayArguments(mode: mode, ownedSOCKS: true).first == "serve")
+        precondition(!plan.geminiDNS && Provider.sampleOne.relayArguments(mode: mode, ownedSOCKS: true).first == "serve")
         var environment = [String: String]()
         mode.configureGeminiResolver(&environment, inheritedDebug: nil)
         precondition(environment.isEmpty)
@@ -205,7 +218,7 @@ import CFNetwork
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         var approved = false, actions = [String]()
-        let model = Launcher(defaults: defaults) { title, message, action in
+        let model = Launcher(defaults: defaults, presets: Provider.samples) { title, message, action in
             precondition(title.contains("共享接管") && message.contains("Claude") && message.contains("Gemini"))
             actions.append(action); return approved
         }
@@ -247,8 +260,8 @@ import CFNetwork
 
     @MainActor static func checkSharedLaunch(browser: AppTarget) throws {
         let ordinary = AppTarget.presets.filter { $0.id != AppTarget.geminiID }
-        let primary = try RoutePlan(provider: .verified, apps: ordinary, port: 24000, udp: true)
-        let gemini = try RoutePlan(provider: .verified, apps: [.gemini], port: 24001, geminiDNS: true, probe: Engine.geminiProbe, probeID: "local.proxylaunchpad.gemini-probe")
+        let primary = try RoutePlan(provider: .sampleOne, apps: ordinary, port: 24000, udp: true)
+        let gemini = try RoutePlan(provider: .sampleOne, apps: [.gemini], port: 24001, geminiDNS: true, probe: Engine.geminiProbe, probeID: "local.proxylaunchpad.gemini-probe")
         let profile = try JSONSerialization.jsonObject(with: primary.json(gemini: gemini)) as! [String: Any]
         let configs = profile["proxyConfigs"] as! [[String: Any]], rules = profile["proxyRules"] as! [[String: Any]]
         precondition(configs.count == primary.proxyCount + gemini.proxyCount && rules.count == primary.ruleCount + gemini.ruleCount)
@@ -264,7 +277,7 @@ import CFNetwork
             }
             if rule["targetPorts"] as? String == "53" { precondition(isGemini) }
         }
-        let overlapping = try RoutePlan(provider: .verified, apps: [.gemini], port: 24001, geminiDNS: true)
+        let overlapping = try RoutePlan(provider: .sampleOne, apps: [.gemini], port: 24001, geminiDNS: true)
         precondition((try? primary.json(gemini: overlapping)) == nil)
         let running = AppLaunchAction.resolve(installed: true, pending: false, managed: true, mainRunning: true)
         let idle = AppLaunchAction.resolve(installed: true, pending: false, managed: false, mainRunning: false)
@@ -280,7 +293,7 @@ import CFNetwork
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let journal = LaunchJournal(defaults)
-        let session = RoutingSession(.verified, [.claude], mode: .claudeOnly)
+        let session = RoutingSession(.sampleOne, [.claude], mode: .claudeOnly)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -301,7 +314,7 @@ import CFNetwork
         """#
         try Data(script.utf8).write(to: fixture)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fixture.path)
-        let trace = journal.begin(.claude, provider: .verified, mode: .claudeOnly)
+        let trace = journal.begin(.claude, provider: .sampleOne, mode: .claudeOnly)
         do {
             try await trace.measure("Claude 专用通路 HTTPS 验证") { try await session.checkClaudeService(fixture, relayPort: 24000, trace: trace) }
             preconditionFailure("failed probe authorized a launch")
@@ -338,8 +351,8 @@ import CFNetwork
             return AppTarget(id: id, name: name, path: root.path)
         }
         let target = try fixture("First"), sibling = try fixture("Second")
-        let scope = AppProcessScope(target, excluding: Provider.builtIns)!
-        let siblingScope = AppProcessScope(sibling, excluding: Provider.builtIns)!
+        let scope = AppProcessScope(target, excluding: Provider.samples)!
+        let siblingScope = AppProcessScope(sibling, excluding: Provider.samples)!
         precondition(AppProcessScope(target, excluding: [Provider(client: target, http: nil, socks: nil)]) == nil)
         func identity(_ pid: pid_t, _ path: String, born: UInt64 = 1) -> AppProcess {
             AppProcess(pid: pid, seconds: born, microseconds: 0, path: path)
@@ -420,7 +433,7 @@ import CFNetwork
         let unrelated = try sleepingHelper(siblingScope)
         defer { if unrelated.isRunning { unrelated.terminate() }; unrelated.waitUntilExit() }
         defaults.set(try JSONEncoder().encode([target, sibling]), forKey: "apps")
-        let model = Launcher(defaults: defaults)
+        let model = Launcher(defaults: defaults, presets: Provider.samples)
         for _ in 0..<100 where !model.activityLabel(target).contains("后台运行") { try await Task.sleep(nanoseconds: 50_000_000) }
         guard model.activityLabel(target).contains("后台运行"), model.canQuit(target) else {
             var path = [CChar](repeating: 0, count: 4096)
@@ -449,10 +462,10 @@ import CFNetwork
             let script = "function FindProxyForURL(url, host) { return '\(pac)'; }"
             return (CFNetworkCopyProxiesForAutoConfigurationScript(script as CFString, url as CFURL, nil)!.takeRetainedValue() as! [[String: Any]])[0]
         }
-        precondition(PACInspector.route(firstRoute("PROXY 127.0.0.1:11888; DIRECT"), provider: .verified) == .selected)
-        precondition(PACInspector.route(firstRoute("DIRECT; PROXY 127.0.0.1:11888"), provider: .verified) == .direct)
-        precondition(PACInspector.route(firstRoute("PROXY 127.0.0.1:10888"), provider: .verified) == .other)
-        precondition(PACInspector.route(firstRoute("SOCKS 127.0.0.1:11886"), provider: .verified) == .selected)
+        precondition(PACInspector.route(firstRoute("PROXY 127.0.0.1:32101; DIRECT"), provider: .sampleOne) == .selected)
+        precondition(PACInspector.route(firstRoute("DIRECT; PROXY 127.0.0.1:32101"), provider: .sampleOne) == .direct)
+        precondition(PACInspector.route(firstRoute("PROXY 127.0.0.1:32201"), provider: .sampleOne) == .other)
+        precondition(PACInspector.route(firstRoute("SOCKS 127.0.0.1:32102"), provider: .sampleOne) == .selected)
         let route = PACReport(mode: .active, message: "", routes: ["claude.ai": .selected, "challenges.cloudflare.com": .direct]).browserDetails(AppTarget.claudeID)
         precondition(route.contains("challenges.cloudflare.com") && !route.contains("accounts.google.com"))
         let page = try ClaudeLoginCheck.pageResult(0, "403\nchallenge\n")
@@ -465,29 +478,29 @@ import CFNetwork
 
     @MainActor static func checkPACGuide() {
         let id = AppTarget.geminiID
-        let url = URL(string: "http://127.0.0.1:11889/proxy.pac?revision=fixture")!
+        let url = URL(string: "http://127.0.0.1:32103/proxy.pac?revision=fixture")!
         let settings: [String: Any] = ["ProxyAutoConfigEnable": 1, "ProxyAutoConfigURLString": url.absoluteString]
-        let script = "function FindProxyForURL(url, host) { return dnsDomainIs(host, '.google.com') ? 'PROXY 127.0.0.1:11888; DIRECT' : 'DIRECT'; }"
+        let script = "function FindProxyForURL(url, host) { return dnsDomainIs(host, '.google.com') ? 'PROXY 127.0.0.1:32101; DIRECT' : 'DIRECT'; }"
         var loads = 0
         func evaluate(_ app: String, _ config: [String: Any]?, script body: String? = script, owned: Bool = true, full: Bool = true) -> PACReport {
-            PACInspector.inspect(app: app, provider: .verified, full: full, settings: config, owns: { $0 == 11889 && owned }, load: { requested in
+            PACInspector.inspect(app: app, provider: .sampleOne, full: full, settings: config, owns: { $0 == 32103 && owned }, load: { requested in
                 precondition(requested == url); loads += 1; return body
             })
         }
         let google = evaluate(id, settings)
         precondition(google.mode == .active && google.routes["accounts.google.com"] == .selected && google.routes["oauth2.googleapis.com"] == .direct)
         precondition(google.missingLogin(id).isEmpty && !google.shouldPause(id, strict: true) && loads == 1)
-        precondition(google.routes["dns.google"] == nil && !PACReport.rules(PACSite.sites(for: id), for: .verified).contains("dns.google"))
+        precondition(google.routes["dns.google"] == nil && !PACReport.rules(PACSite.sites(for: id), for: .sampleOne).contains("dns.google"))
         let claude = evaluate(AppTarget.claudeID, settings, full: false)
         precondition(claude.routes["accounts.google.com"] == .selected && claude.routes["api.anthropic.com"] == nil)
         precondition(!claude.shouldPause(AppTarget.claudeID, strict: false) && claude.shouldPause(AppTarget.claudeID, strict: true))
-        precondition(PACReport.rules(claude.missingLogin(AppTarget.claudeID), for: .verified) == "||claude.ai^")
-        let optionalOnly = evaluate(AppTarget.claudeID, settings, script: "function FindProxyForURL(u,h){return h=='claude.ai'?'PROXY 127.0.0.1:11888':'DIRECT';}")
+        precondition(PACReport.rules(claude.missingLogin(AppTarget.claudeID), for: .sampleOne) == "||claude.ai^")
+        let optionalOnly = evaluate(AppTarget.claudeID, settings, script: "function FindProxyForURL(u,h){return h=='claude.ai'?'PROXY 127.0.0.1:32101':'DIRECT';}")
         precondition(optionalOnly.routes["accounts.google.com"] == .direct && !optionalOnly.shouldPause(AppTarget.claudeID, strict: true))
         for app in AppTarget.presets {
             let sites = PACSite.sites(for: app.id)
             precondition(Set(sites.map(\.host)).count == sites.count && sites.contains { $0.use == .login } && sites.contains { $0.use == .service })
-            let rules = PACReport.rules(sites + sites, for: .west).split(separator: "\n")
+            let rules = PACReport.rules(sites + sites, for: .sampleTwo).split(separator: "\n")
             precondition(rules.count == sites.filter { $0.use != .dedicated }.count && rules.allSatisfy { $0.hasPrefix("||") && $0.hasSuffix("^") })
             precondition(!rules.contains { $0.contains("localhost") || $0.contains("127.0.0.1") || $0.contains("::1") })
         }
@@ -512,9 +525,9 @@ import CFNetwork
     }
 
     @MainActor static func checkGeminiRouteRepair() async throws {
-        precondition(Provider.verified.relayArguments(mode: .geminiOnly, ownedSOCKS: true) == ["serve-gemini", "11888", "11886"])
-        precondition(Provider.verified.relayArguments(mode: .geminiOnly, ownedSOCKS: false) == ["serve-gemini", "11888", "0"])
-        for mode in [RoutingMode.application, .transparent] { precondition(Provider.verified.relayArguments(mode: mode, ownedSOCKS: true).first == "serve") }
+        precondition(Provider.sampleOne.relayArguments(mode: .geminiOnly, ownedSOCKS: true) == ["serve-gemini", "32101", "32102"])
+        precondition(Provider.sampleOne.relayArguments(mode: .geminiOnly, ownedSOCKS: false) == ["serve-gemini", "32101", "0"])
+        for mode in [RoutingMode.application, .transparent] { precondition(Provider.sampleOne.relayArguments(mode: mode, ownedSOCKS: true).first == "serve") }
         let timeout = GeminiRouteIssue(result: "TIMEOUT TLS", explicitProxy: false)
         var sequence = [String]()
         try await RoutingSession.verifyGeminiRoute(usingBackup: false, canSwitch: true) { backup in
@@ -541,11 +554,11 @@ import CFNetwork
         let suite = "local.proxylaunchpad.journal-tests." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
-        let model = Launcher(defaults: defaults)
+        let model = Launcher(defaults: defaults, presets: Provider.samples)
         let journal = model.journal
         let gemini = AppTarget.presets.first { $0.id == AppTarget.geminiID }!
-        let trace = journal.begin(gemini, provider: .verified, mode: .geminiOnly)
-        let session = RoutingSession(.verified, [gemini], mode: .geminiOnly)
+        let trace = journal.begin(gemini, provider: .sampleOne, mode: .geminiOnly)
+        let session = RoutingSession(.sampleOne, [gemini], mode: .geminiOnly)
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -624,20 +637,20 @@ import CFNetwork
         trace.followUp("过期的回调")
         let pending = journal.attempts[0]
         precondition(pending.id == retry.id && !pending.plainText.contains(secret) && !pending.plainText.contains("过期的回调"))
-        precondition(pending.provider == "自定义 VPN" && LaunchJournal(defaults).attempts[0].state == .interrupted)
+        precondition(pending.provider == "本机代理" && LaunchJournal(defaults).attempts[0].state == .interrupted)
         precondition(journal.attempts.first { $0.id == trace.id }?.plainText == attempt.plainText)
         let stored = defaults.persistentDomain(forName: suite)!.values.compactMap { $0 as? Data }
         precondition(stored.allSatisfy { $0.range(of: Data(secret.utf8)) == nil })
 
         retry.reachedNativeInstance(existing: false)
         retry.finish(.completed, "启动完成")
-        let next = journal.begin(nil, provider: .west, mode: .transparent, action: "验证连接")
+        let next = journal.begin(nil, provider: .sampleTwo, mode: .transparent, action: "验证连接")
         retry.followUp("原生连接已确认", .pass)
         precondition(journal.attempts[1].entries.last?.message == "原生连接已确认" && !journal.attempts[0].plainText.contains("原生连接已确认"))
         for index in 0..<(LaunchJournal.lineLimit + 3) { next.note("测试阶段 \(index)") }
         precondition(journal.attempts[0].entries.count == LaunchJournal.lineLimit && journal.attempts[0].omitted == 4)
         precondition(journal.attempts[0].plainText.contains("已略去 4 条") && journal.attempts[0].entries.last?.message == "测试阶段 162")
-        for _ in 0..<LaunchJournal.attemptLimit { journal.begin(nil, provider: .west, mode: .application).finish(.cancelled, "已取消") }
+        for _ in 0..<LaunchJournal.attemptLimit { journal.begin(nil, provider: .sampleTwo, mode: .application).finish(.cancelled, "已取消") }
         precondition(journal.attempts.count == LaunchJournal.attemptLimit && LaunchJournal(defaults).attempts.allSatisfy { $0.state == .cancelled })
         print("启动日志的双探测、实时状态、清理、独立复制、隐私、限长与历史恢复检查通过。")
     }
@@ -676,7 +689,7 @@ import CFNetwork
             let command = "printf '%s\\n' \"$1\"; read proceed; printf '%s\\n' \"$2\"; read done"
             let child = try Child(URL(fileURLWithPath: "/bin/sh"), ["-c", command, "fixture", attempt, terminal], filter: { BridgeSupervisor.publicLine($0, relayPort: 24000) }) { seenReady = $0 == ready }
             defer { child.stop() }
-            let session = RoutingSession(.verified, [], mode: .geminiOnly)
+            let session = RoutingSession(.sampleOne, [], mode: .geminiOnly)
             try await session.wait(3, child: child) { child.messages.startupWarning != nil }
             precondition(child.lastError == nil && !seenReady)
             try child.write(Data("retry\n".utf8))
@@ -716,21 +729,49 @@ import CFNetwork
         }
     }
 
+    @MainActor static func checkPublicDefaults() throws {
+        let suite = "local.proxylaunchpad.empty." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = Launcher(defaults: defaults, presets: []) { _, _, _ in preconditionFailure("no launch without a provider") }
+        precondition(model.catalog.all.isEmpty && model.provider == .unconfigured)
+        model.request(.claude)
+        precondition(model.hasError && model.session == nil && !model.busy)
+        let sample = Provider(client: Provider.sampleOne.client, http: 32101, socks: nil)
+        precondition(!ExitRegion.needsConfirmation("JP", provider: sample))
+        precondition(ExitRegion.needsConfirmation("HK", provider: sample) && ExitRegion.needsConfirmation("MO", provider: sample))
+        try model.saveProvider(sample, editing: false)
+        precondition(model.provider == sample && ProviderCatalog(defaults, presets: []).startup == sample)
+        try model.removeProvider(sample)
+        precondition(model.provider == .unconfigured && ProviderCatalog(defaults, presets: []).all.isEmpty)
+        let loaded = ProviderCatalog(defaults, presets: Provider.samples)
+        try loaded.persist(defaults)
+        precondition(ProviderCatalog(defaults, presets: []).all.isEmpty)
+        let journal = LaunchJournal(defaults)
+        journal.begin(nil, provider: .sampleOne, mode: .application).finish(.completed, "完成")
+        var previous = journal.attempts
+        precondition(!previous[0].plainText.contains(Provider.sampleOne.name))
+        previous[0].provider = Provider.sampleOne.name
+        defaults.set(try JSONEncoder().encode(previous), forKey: "launch-diagnostics-v1")
+        precondition(!LaunchJournal(defaults).attempts[0].plainText.contains(Provider.sampleOne.name))
+        print("空清单、首次添加、移除、预设隔离和历史日志脱敏通过。")
+    }
+
     @MainActor static func checkProviderLifecycle(browser: AppTarget) throws {
         let suite = "local.proxylaunchpad.tests." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
-        precondition(ProviderCatalog(defaults).all == Provider.builtIns)
-        precondition(ProviderCatalog(defaults).startup == .verified)
-        defaults.set("west", forKey: "provider")
-        let model = Launcher(defaults: defaults)
+        precondition(ProviderCatalog(defaults, presets: Provider.samples).all == Provider.samples)
+        precondition(ProviderCatalog(defaults, presets: Provider.samples).startup == .sampleOne)
+        defaults.set("sample-two", forKey: "provider")
+        let model = Launcher(defaults: defaults, presets: Provider.samples)
         precondition(model.mode == .application)
         model.setMode(.transparent)
-        precondition(model.mode == .transparent && Launcher(defaults: defaults).mode == .application)
+        precondition(model.mode == .transparent && Launcher(defaults: defaults, presets: Provider.samples).mode == .application)
         model.setMode(.application)
-        precondition(model.provider == .west)
-        model.select(.verified)
-        precondition(model.provider == .verified && Launcher(defaults: defaults).provider == .west)
+        precondition(model.provider == .sampleTwo)
+        model.select(.sampleOne)
+        precondition(model.provider == .sampleOne && Launcher(defaults: defaults, presets: Provider.samples).provider == .sampleTwo)
 
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -744,11 +785,19 @@ import CFNetwork
         var selected = try Provider.custom(at: bundle)
         precondition(selected.primary == nil && selected.url != nil)
         precondition(selected.owns(executable.path, port: 4330) && !selected.owns("/tmp/other", port: 4330))
+        var preset = selected
+        preset.http = 32101
+        preset.socks = 32102
+        preset.profile = Provider.sampleOne.profile
+        precondition(preset.owns(executable.path, port: 32103) && !preset.owns(executable.path, port: 32101))
+        let helper = bundle.appendingPathComponent("Contents/Resources/http").path
+        precondition(preset.owns(helper, port: 32101) && !preset.owns(helper, port: 32102))
+        precondition(!preset.owns("/tmp/other/Contents/Resources/http", port: 32101))
         try model.saveProvider(selected, editing: false)
         precondition((try? model.saveProvider(selected, editing: false)) == nil)
         precondition(model.catalog.all.count == 3)
         try model.setDefaultProvider(selected.id)
-        precondition(model.provider == .verified && Launcher(defaults: defaults).provider.id == selected.id)
+        precondition(model.provider == .sampleOne && Launcher(defaults: defaults, presets: Provider.samples).provider.id == selected.id)
         let settings: [String: Any] = ["HTTPEnable": 1, "HTTPProxy": "elsewhere", "HTTPPort": 4330, "SOCKSEnable": 1, "SOCKSProxy": "127.0.0.1", "SOCKSPort": 4340]
         let detected = ProviderDiscovery.discover(selected, settings: settings) { $0 == 4340 }
         precondition(detected.http == nil && detected.socks == 4340)
@@ -762,20 +811,20 @@ import CFNetwork
             do { _ = try Provider.port(invalid); preconditionFailure("invalid port") } catch is LaunchIssue { }
         }
 
-        selected.http = Provider.verified.http
+        selected.http = Provider.sampleOne.http
         selected.socks = 4340
         try model.saveProvider(selected, editing: true)
-        let persisted = ProviderCatalog(defaults)
+        let persisted = ProviderCatalog(defaults, presets: Provider.samples)
         precondition(persisted.startup == selected)
         let plan = try RoutePlan(provider: selected, apps: [browser], port: 24001, providers: persisted.all)
         precondition(plan.match.components(separatedBy: ";").contains(browser.id))
-        precondition(plan.blockedPorts.contains(Provider.west.http!) && !plan.blockedPorts.contains(selected.http!))
-        let other = try RoutePlan(provider: .west, apps: [], port: 24001, providers: persisted.all)
+        precondition(plan.blockedPorts.contains(Provider.sampleTwo.http!) && !plan.blockedPorts.contains(selected.http!))
+        let other = try RoutePlan(provider: .sampleTwo, apps: [], port: 24001, providers: persisted.all)
         precondition(other.blockedPorts.contains(4340))
         do { _ = try RoutePlan(provider: selected, apps: [selected.client], port: 24001); preconditionFailure("provider as target") } catch is LaunchIssue { }
         model.select(selected)
         try model.removeProvider(selected)
-        precondition(model.provider == .verified && Launcher(defaults: defaults).catalog.all == Provider.builtIns)
-        precondition(ProviderCatalog(defaults).startup == .verified)
+        precondition(model.provider == .sampleOne && Launcher(defaults: defaults, presets: Provider.samples).catalog.all == Provider.samples)
+        precondition(ProviderCatalog(defaults, presets: Provider.samples).startup == .sampleOne)
     }
 }

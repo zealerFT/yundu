@@ -56,15 +56,16 @@ final class Launcher: ObservableObject {
     private let confirm: (String, String, String) -> Bool
     private let confirmRegion: (String, String, String) -> Bool
 
-    init(defaults: UserDefaults = .standard, confirm: ((String, String, String) -> Bool)? = nil) {
+    init(defaults: UserDefaults = .standard, presets: [Provider] = LocalProviderSettings.current.providers, confirm: ((String, String, String) -> Bool)? = nil) {
         self.defaults = defaults
         self.confirm = confirm ?? Self.showConfirmation
         self.confirmRegion = confirm ?? Self.showRegionConfirmation
         journal = LaunchJournal(defaults)
         pac = PACAdvisor(defaults)
-        let initial = ProviderCatalog(defaults)
+        let initial = ProviderCatalog(defaults, presets: presets)
         catalog = initial
         provider = initial.startup
+        if initial.all.isEmpty { detail = "尚未配置代理客户端。" }
         if let data = defaults.data(forKey: "apps"), let saved = try? JSONDecoder().decode([AppTarget].self, from: data) { apps = saved }
         else { apps = AppTarget.presets }
         processWatch = Task { [weak self] in
@@ -233,11 +234,11 @@ final class Launcher: ObservableObject {
         try updated.put(choice, editing: editing)
         try updated.persist(defaults)
         catalog = updated
-        if provider.id == choice.id { setProvider(choice) }
+        if provider == .unconfigured || provider.id == choice.id { setProvider(choice) }
     }
 
     func removeProvider(_ choice: Provider) throws {
-        guard mayEditProviders, !choice.builtIn else { throw LaunchIssue("请在会话结束后移除自定义 VPN。") }
+        guard mayEditProviders, choice.profile == nil else { throw LaunchIssue("请在会话结束后移除自定义 VPN。") }
         var updated = catalog
         updated.remove(choice.id)
         try updated.persist(defaults)
@@ -264,7 +265,7 @@ final class Launcher: ObservableObject {
         pac.reset(); pacPausedApp = nil
         retryGeminiTarget = nil
         provider = choice
-        stage = "待启动"; detail = "已选择\(choice.name)，点应用即可连接。"; hasError = false
+        stage = "待启动"; detail = choice == .unconfigured ? "尚未配置代理客户端。" : "已选择\(choice.name)，点应用即可连接。"; hasError = false
     }
 
     func showProvider() {
@@ -282,6 +283,7 @@ final class Launcher: ObservableObject {
 
     func checkClaudeLogin(_ target: AppTarget) {
         guard target.id == AppTarget.claudeID, !controlsLocked else { return }
+        guard provider != .unconfigured else { report(LaunchIssue("尚未配置代理客户端。")); return }
         busy = true; hasError = false; retryGeminiTarget = nil; showExtensionSettings = false
         let configured = session?.provider ?? provider
         let trace = journal.begin(target, provider: configured, mode: mode, action: "检查登录环境")
@@ -367,6 +369,7 @@ final class Launcher: ObservableObject {
 
     func request(_ target: AppTarget?) {
         guard !controlsLocked else { return }
+        guard provider != .unconfigured else { report(LaunchIssue("尚未配置代理客户端。")); return }
         if let target, protected && ownsRunningInstance(target) { return }
         if let target, mode.requestsSharing(for: target) { startShared(target); return }
         performRequest(target, trace: journal.begin(target, provider: provider, mode: mode, action: target == nil ? "验证连接" : "启动"))

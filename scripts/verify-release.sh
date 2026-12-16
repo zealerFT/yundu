@@ -16,7 +16,9 @@ for binary in "$app/Contents/MacOS/ProxyLaunchpad" "$app/Contents/Helpers/"*; do
 done
 python3 - "$app/Contents" <<'PY'
 import hashlib
+import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -35,9 +37,35 @@ if hashlib.sha256((contents / vendor).read_bytes()).hexdigest() != 'e962f9288a18
 patterns = [rb'-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----', rb'gh[pousr]_[A-Za-z0-9]{36,}',
             rb'github_pat_[A-Za-z0-9_]{40,}', rb'(?:AKIA|ASIA)[A-Z0-9]{16}', rb'sk-(?:proj-|ant-)?[A-Za-z0-9_-]{32,}',
             rb'/Users/[^/\x00\n ]+/(?:docker|Desktop|Documents|Library|work|projects)/']
-for name in expected - {vendor}:
-    data = (contents / name).read_bytes()
+settings = Path.home() / 'Library/Application Support/local.proxylaunchpad.mac/Providers.json'
+private = set()
+ports = set()
+if settings.is_file():
+    config = json.loads(settings.read_text())
+    private.update(config['reservedIDs'])
+    for provider in config['providers']:
+        private.update(provider['client'].values())
+        private.update(provider['profile']['supportFolders'])
+        private.update(provider['client']['id'].split('.')[1:-1])
+        private.add(provider['client']['name'].removesuffix('VPN').strip())
+        ports.update(str(port).encode() for port in (provider.get('http'), provider.get('socks'), provider['profile']['pac']) if port)
+markers = {text.casefold().encode() for text in private if len(text) >= 4}
+markers.update(marker.replace(b'-', b'') for marker in list(markers))
+
+def check(name, data):
     if any(re.search(pattern, data) for pattern in patterns):
         sys.exit('Privacy check requires review in ' + name)
+    folded = data.lower()
+    if any(marker in folded for marker in markers) or any(port in data and re.search(rb'(?<!\d)' + port + rb'(?!\d)', data) for port in ports):
+        sys.exit('Local client data detected in ' + name)
+
+for name in expected - {vendor}:
+    check(name, (contents / name).read_bytes())
+for name in subprocess.check_output(['git', 'ls-files', '-z']).decode().split('\0'):
+    if not name:
+        continue
+    if Path(name).name == 'Providers.json' or name.startswith('docs/screenshots/'):
+        sys.exit('Local file included in the public tree')
+    check(name, subprocess.check_output(['git', 'show', ':' + name]))
 print('Universal executables, package contents and privacy patterns verified.')
 PY
