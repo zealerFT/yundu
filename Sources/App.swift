@@ -28,6 +28,7 @@ struct LaunchWindow: View {
             HStack(spacing: 12) {
                 Image(systemName: "point.3.connected.trianglepath.dotted").font(.system(size: 26, weight: .medium)).foregroundStyle(accent)
                 Text(launchpadName).font(.system(size: 27, weight: .semibold))
+                Text(LaunchJournal.version).font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button { openWindow(id: "launch-log") } label: { Label("启动日志", systemImage: "list.bullet.rectangle") }
                 Button { showDetails.toggle() } label: { Label("连接详情", systemImage: "info.circle") }.popover(isPresented: $showDetails) { details }

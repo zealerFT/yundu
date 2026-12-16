@@ -6,6 +6,10 @@ import CFNetwork
 @main enum PolicyTests {
     @MainActor static func main() async throws {
         if CommandLine.arguments.dropFirst().first == "--pac-report" { exit(PACInspector.runHelper()) }
+        if CommandLine.arguments.dropFirst().first == "--region-fixtures" {
+            try await checkLaunchRegion()
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--claude-https-fixture" {
             try await checkClaudeHTTPSProbe()
             try await checkLaunchJournal()
@@ -36,6 +40,7 @@ import CFNetwork
             }, interval: 50_000_000))
         }
         func check(_ value: Bool, _ reason: String) { if !value { fatalError(reason) } }
+        try await checkLaunchRegion()
         let verifiedPAC: [String: Any] = ["ProxyAutoConfigEnable": 1, "ProxyAutoConfigURLString": "http://127.0.0.1:11889/proxy.pac?revision=123"]
         check(!RouteChecks.proxyConflict(verifiedPAC, .verified), "selected PAC")
         check(RouteChecks.proxyConflict(verifiedPAC, .west), "other provider PAC")
@@ -104,6 +109,76 @@ import CFNetwork
         try await checkLaunchJournal()
         try await checkAppExit()
         print("通过 VPN 清单、默认值、代理规则和单应用范围测试。")
+    }
+
+    @MainActor static func checkLaunchRegion() async throws {
+        for scheme in ["http", "socks5h"] {
+            let code = ExitRegion.query(port: 24001, scheme: scheme) { arguments in
+                precondition(arguments.first == "-q" && arguments.last == "https://www.cloudflare.com/cdn-cgi/trace")
+                precondition(arguments[arguments.firstIndex(of: "--proxy")! + 1] == "\(scheme)://127.0.0.1:24001")
+                precondition(arguments[arguments.firstIndex(of: "--noproxy")! + 1].isEmpty)
+                return (0, "ip=192.0.2.1\r\nloc=hk\r\n\n200")
+            }
+            precondition(code == "HK" && ExitRegion.warningLocation(for: code) == "中国香港（HK）")
+        }
+        precondition(ExitRegion.warningLocation(for: ExitRegion.code(from: "loc=MO\n")) == "中国澳门（MO）")
+        for invalid in ["", "<html>", "loc=XX", "loc=ZZ", "loc=12", "loc=JP\nloc=HK", "loc=HK extra"] {
+            precondition(ExitRegion.code(from: invalid) == nil)
+        }
+        precondition(ExitRegion.query(port: 0, scheme: "http") { _ in preconditionFailure("no direct fallback") } == nil)
+        precondition(ExitRegion.query(port: 24001, scheme: "http") { _ in (28, "loc=JP\n200") } == nil)
+        precondition(ExitRegion.query(port: 24001, scheme: "http") { _ in (0, "loc=JP\n302") } == nil)
+
+        let suite = "local.proxylaunchpad.region-tests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let journal = LaunchJournal(defaults)
+        let custom = AppTarget(id: suite, name: "private-fixture-name", path: "/tmp/fixture.app")
+        enum Outcome { case opened, cancelled, blocked }
+        func scenario(_ codes: [String?], _ answers: [Bool], _ expected: Outcome, target: AppTarget = AppTarget.presets[0],
+                      provider: Provider = .verified, shared: Bool = false, serviceRegion: String? = nil) async throws {
+            let trace = journal.begin(target, provider: provider, mode: shared ? .transparent : .application)
+            var samples = codes, choices = answers, opens = 0
+            let gate = LaunchRegionCheck(target, provider: provider, trace: trace, detect: { port, scheme in
+                precondition([24000, 24001].contains(port) && scheme == "http" && !samples.isEmpty)
+                return samples.removeFirst()
+            }, confirm: { title, message, action in
+                precondition(!choices.isEmpty && (message.contains(target.name) || action.contains(target.name)))
+                let sampled = codes[codes.count - samples.count - 1]
+                if let location = ExitRegion.warningLocation(for: sampled) {
+                    precondition(title.contains(location) && action.contains("仍要启动"))
+                } else if sampled == nil {
+                    precondition(action == "重新检测")
+                } else {
+                    precondition(title.contains("真实代理") && message.contains("香港") && message.contains("澳门"))
+                }
+                return choices.removeFirst()
+            })
+            do {
+                if shared { try await gate.check(port: 24000) }
+                try await gate.beforeOpening(port: 24001, serviceRegion: serviceRegion) { opens += 1 }
+                precondition(expected == .opened)
+            } catch is CancellationError { precondition(expected == .cancelled) }
+            catch is LaunchIssue { precondition(expected == .blocked) }
+            precondition(opens == (expected == .opened ? 1 : 0) && samples.isEmpty && choices.isEmpty)
+            precondition(!journal.attempts[0].plainText.contains(custom.name))
+        }
+        for target in AppTarget.presets + [custom] {
+            try await scenario(["HK"], [false], .cancelled, target: target)
+            try await scenario(["MO"], [false], .cancelled, target: target, provider: .west)
+            try await scenario(["HK", "HK"], [true], .opened, target: target)
+        }
+        try await scenario(["JP"], [false], .cancelled)
+        try await scenario(["JP"], [], .opened, provider: .west)
+        try await scenario([nil], [false], .cancelled)
+        try await scenario([nil, "MO", "MO"], [true, true], .opened)
+        try await scenario(["HK", nil], [true, false], .cancelled)
+        try await scenario(["HK", "MO"], [true], .blocked)
+        try await scenario(["JP", "JP", "HK"], [true], .blocked, target: .gemini, shared: true)
+        try await scenario(["MO", "MO", "MO"], [true], .opened, target: .gemini, shared: true)
+        try await scenario(["JP", "HK"], [false], .cancelled, target: .claude, provider: .west, shared: true)
+        try await scenario(["JP"], [], .blocked, target: .claude, provider: .west, serviceRegion: "HK")
+        print("代理出口：通过解析、代理端口、取消、重试、换线、逐次确认和启动次数检查。")
     }
 
     @MainActor static func checkClaudeDedicated(browser: AppTarget) async throws {

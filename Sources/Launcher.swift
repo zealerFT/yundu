@@ -54,10 +54,12 @@ final class Launcher: ObservableObject {
 
     private let defaults: UserDefaults
     private let confirm: (String, String, String) -> Bool
+    private let confirmRegion: (String, String, String) -> Bool
 
     init(defaults: UserDefaults = .standard, confirm: ((String, String, String) -> Bool)? = nil) {
         self.defaults = defaults
         self.confirm = confirm ?? Self.showConfirmation
+        self.confirmRegion = confirm ?? Self.showRegionConfirmation
         journal = LaunchJournal(defaults)
         pac = PACAdvisor(defaults)
         let initial = ProviderCatalog(defaults)
@@ -389,12 +391,15 @@ final class Launcher: ObservableObject {
         busy = true; hasError = false; pacPausedApp = nil; showExtensionSettings = false; retryGeminiTarget = nil; pending = target?.id
         let ticket = trace.id; operationID = ticket; operationTrace = trace
         let retained = target != nil && session?.verified == true && protected ? session : nil
+        let startingSession = session == nil
         continuingSession = retained
         operation = Task { [weak self] in
             guard let self else { return }
             defer { if operationID == ticket { busy = false; pending = nil; operation = nil; operationTrace = nil; continuingSession = nil } }
             do {
-                let (active, pacReport) = try await ensureSession(trace: trace, target: target)
+                let regionCheck = target.map { LaunchRegionCheck($0, provider: self.session?.provider ?? self.provider, trace: trace, confirm: self.confirmRegion) }
+                let (active, pacReport) = try await ensureSession(trace: trace, target: target, regionCheck: regionCheck)
+                try Task.checkCancellation()
                 stage = "验证中"; detail = mode == .application ? "正在验证所选代理的 HTTPS 出口。" : "正在验证原始 TCP 接管和 HTTPS 出口。"
                 let checkGemini = target.map { $0.id == AppTarget.geminiID } ?? ownsRunningInstance(.gemini)
                 let checkClaude = target.map { $0.id == AppTarget.claudeID } ?? ownsRunningInstance(.claude)
@@ -404,7 +409,20 @@ final class Launcher: ObservableObject {
                 }
                 protected = true; checked = Date(); stage = mode == .application ? "代理端口可用" : "应用规则已就绪"; detail = mode == .geminiOnly ? "Google 兑换服务可达。请在 Gemini 中发起一次新的登录。" : "\(provider.name)已通过通路验证。"
                 monitor(active)
-                if let target { try await launch(target, active, trace: trace, pacReport: pacReport) }
+                if let target, let regionCheck {
+                    try await launch(target, active, trace: trace, pacReport: pacReport, regionCheck: regionCheck)
+                } else {
+                    let code = try await ExitRegion.detect(port: active.port, scheme: "http")
+                    try Task.checkCancellation()
+                    if let code {
+                        let reminder = ExitRegion.needsConfirmation(code, provider: active.provider) ? " 启动应用前需要确认。" : ""
+                        detail = "\(provider.name) · 代理出口：\(ExitRegion.label(code))。" + reminder
+                        trace.note("代理出口地区 · \(code)", .info)
+                    } else {
+                        detail = "连接已通过，但无法确认代理出口地区。启动应用前必须重新检测。"
+                        trace.note("无法确认代理出口地区", .notice)
+                    }
+                }
                 trace.finish(.completed, target == nil ? "本次连接验证通过" : "原生 App 启动流程完成")
             } catch is CancellationError {
                 if operationID == ticket {
@@ -415,8 +433,19 @@ final class Launcher: ObservableObject {
                         } else {
                             retained.pause(); protected = false; stage = "代理已暂停"; detail = "请重新检查共享线路。"
                         }
+                    } else if target != nil && !trace.reachedNativeApp {
+                        stage = "已取消本次启动"; detail = "未打开目标应用。请核对代理线路后重试。"
+                        if startingSession, let active = session {
+                            watchdog?.cancel()
+                            await active.stop(trace: trace)
+                            guard operationID == ticket else { return }
+                            protected = false; checked = nil
+                            if !active.hasChildren { session = nil }
+                            if let warning = active.bridgeError { report(LaunchIssue(warning), trace: trace) }
+                        }
+                        resetAutomaticMode()
                     }
-                    trace.finish(.cancelled, "本次操作已中断")
+                    trace.finish(.cancelled, "本次操作已取消")
                 }
             } catch let pause as PACLoginPause {
                 guard operationID == ticket else { return }
@@ -469,9 +498,14 @@ final class Launcher: ObservableObject {
         return report
     }
 
-    private func ensureSession(trace: LaunchTrace, target: AppTarget?) async throws -> (RoutingSession, PACReport?) {
+    private func ensureSession(trace: LaunchTrace, target: AppTarget?, regionCheck: LaunchRegionCheck?) async throws -> (RoutingSession, PACReport?) {
         if let session {
             let report = try await checkLaunchPAC(target, provider: session.provider, trace: trace)
+            if mode.usesExtension, let regionCheck {
+                let selected = session.provider
+                try await Commands.background { try RouteChecks.inspect(selected, systemRouting: false) }
+                try await checkBeforeSharing(selected, regionCheck)
+            }
             if session.mode == .application && mode == .transparent {
                 stage = "启用扩展"
                 try await BridgeRegistration.waitIfDisabled {
@@ -506,6 +540,7 @@ final class Launcher: ObservableObject {
         try await trace.measure(strict ? "核对端口监听者及系统代理配置" : "核对端口监听者") {
             try await Commands.background { try RouteChecks.inspect(selected, systemRouting: strict) }
         }
+        if strict, let regionCheck { try await checkBeforeSharing(selected, regionCheck) }
         try await trace.measure("所选 VPN 出口 HTTPS 预检") {
             guard let port = selected.primary else { throw LaunchIssue("缺少本机代理端口。") }
             try await Commands.background { try RouteChecks.https(port: port, scheme: selected.http == nil ? "socks5h" : "http") }
@@ -518,6 +553,12 @@ final class Launcher: ObservableObject {
             if let self, self.session === active, self.operationID == trace.id { self.detail = text }
         }
         return (active, report)
+    }
+
+    private func checkBeforeSharing(_ selected: Provider, _ regionCheck: LaunchRegionCheck) async throws {
+        guard let port = selected.primary else { throw LaunchIssue("缺少本机代理端口。") }
+        detail = "正在核对共享接管使用的代理出口地区。"
+        try await regionCheck.check(port: port, scheme: selected.http == nil ? "socks5h" : "http")
     }
 
     private func resolve(_ configured: Provider, trace: LaunchTrace) async throws -> Provider {
@@ -638,6 +679,18 @@ final class Launcher: ObservableObject {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
+    private static func showRegionConfirmation(_ title: String, _ message: String, _ action: String) -> Bool {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title; alert.informativeText = message
+        let cancel = alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: action).keyEquivalent = ""
+        cancel.keyEquivalent = "\u{1b}"
+        alert.window.defaultButtonCell = cancel.cell as? NSButtonCell
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
     private func quit(_ instances: [NSRunningApplication]) async throws {
         for instance in instances { _ = instance.terminate() }
         for _ in 0..<200 {
@@ -647,8 +700,8 @@ final class Launcher: ObservableObject {
         throw LaunchIssue("应用还在运行。请完成保存或退出提示，再点启动。")
     }
 
-    private func launch(_ target: AppTarget, _ active: RoutingSession, trace: LaunchTrace, pacReport: PACReport?) async throws {
-        guard let url = target.url else { throw LaunchIssue("找不到 \(target.name)。") }
+    private func launch(_ target: AppTarget, _ active: RoutingSession, trace: LaunchTrace, pacReport: PACReport?, regionCheck: LaunchRegionCheck) async throws {
+        guard target.url != nil else { throw LaunchIssue("找不到 \(target.name)。") }
         trace.note("检查原生 App 与登录回跳处理程序", .start)
         guard target.callbackOK else { throw LaunchIssue("\(target.name) 的登录链接当前由另一个应用打开。请用该行菜单的「修复登录回跳」确认默认应用。") }
         let claude = target.id == AppTarget.claudeID
@@ -669,11 +722,22 @@ final class Launcher: ObservableObject {
             guard confirm("重新打开\(names)？", "保存工作后重新打开该 App，让它使用本次启动的代理设置。", "退出并重新打开") else {
                 throw LaunchIssue("已保留现有窗口。准备好后点启动，或先手动退出\(names)。")
             }
+            try await regionCheck.check(port: port, serviceRegion: loginCheck?.region)
             try await trace.measure("等待旧实例正常退出") { try await quit(old) }
             trace.note("旧实例已退出，复核启动通路")
             try await active.validate(internet: true, gemini: gemini, claude: claude, reuseEndpointCheck: true, trace: trace)
         }
-        guard active.alive, protected else { throw LaunchIssue("代理已暂停，请重新检查。") }
+        detail = "正在核对 \(target.name) 本次启动的代理出口地区。"
+        try await regionCheck.beforeOpening(port: port, serviceRegion: loginCheck?.region) {
+            try await openNativeApp(target, active, port: port, loginCheck: loginCheck, trace: trace)
+        }
+    }
+
+    private func openNativeApp(_ target: AppTarget, _ active: RoutingSession, port: Int, loginCheck: ClaudeLoginCheck?, trace: LaunchTrace) async throws {
+        guard session === active, active.alive, active.verified, protected, active.port(for: target) == port else { throw LaunchIssue("代理已暂停，请重新检查。") }
+        guard let url = target.url else { throw LaunchIssue("找不到 \(target.name)。") }
+        let claude = target.id == AppTarget.claudeID
+        let gemini = target.id == AppTarget.geminiID
         if let instance = target.running.first {
             trace.reachedNativeInstance(existing: true)
             if let loginCheck {

@@ -68,8 +68,7 @@ enum ClaudeRoute {
             if status == "403" { throw LaunchIssue("Claude API 拒绝了所选线路（HTTP 403）。请在 VPN 客户端检查出口后重试。") }
             throw LaunchIssue("Claude API 的未登录连通检查返回 HTTP \(status)。")
         }
-        if trace.code == 0, let loc = trace.output.split(separator: "\n").first(where: { $0.hasPrefix("loc=") })?.dropFirst(4),
-           loc.count == 2, loc.utf8.allSatisfy({ (65...90).contains($0) }) { return String(loc) }
+        if trace.code == 0, let loc = ExitRegion.code(from: trace.output) { return loc }
         return "地区待识别"
     }
 

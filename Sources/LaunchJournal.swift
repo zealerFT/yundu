@@ -49,6 +49,10 @@ struct LaunchAttempt: Codable, Identifiable {
 
 @MainActor
 final class LaunchJournal: ObservableObject {
+    static let version: String = {
+        let release = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "开发版"
+        return (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String).map { "\(release) (\($0))" } ?? release
+    }()
     nonisolated static let lineLimit = 160
     static let attemptLimit = 8
     private static let key = "launch-diagnostics-v1"
@@ -67,11 +71,9 @@ final class LaunchJournal: ObservableObject {
         let name = target.flatMap { target in AppTarget.presets.first(where: { $0.id == target.id })?.name ?? "自定义 App" }
         let vpn = Provider.builtIns.first(where: { $0.id == provider.id })?.name ?? "自定义 VPN"
         let os = ProcessInfo.processInfo.operatingSystemVersion
-        let release = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "开发版"
-        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String).map { "\(release) (\($0))" } ?? release
         let report = LaunchAttempt(id: UUID(), started: Date(), subject: "\(action)\(name.map { " · " + $0 } ?? "")", provider: vpn,
                                    mode: mode.dedicatedApp.map { "\($0.name) 专用" } ?? (mode == .transparent ? "清单强制接管" : "按应用启动"),
-                                   version: version, system: "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)")
+                                   version: Self.version, system: "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)")
         attempts = [report] + attempts.prefix(Self.attemptLimit - 1)
         let trace = LaunchTrace(journal: self, id: report.id)
         trace.note("收到\(action)请求")
