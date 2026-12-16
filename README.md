@@ -8,6 +8,10 @@ macOS 原生按应用代理启动台。选好本机的代理客户端，从一�
 
 [下载安装包](https://github.com/zealerFT/yundu/releases/latest) · [版本记录](https://github.com/zealerFT/yundu/releases)
 
+<p align="center">
+  <img src="docs/images/launcher.png" width="600" alt="云渡主界面：选择代理、查看应用运行状态，以及启动和退出应用">
+</p>
+
 ## 安装
 
 1. 从 Release 的 **Assets** 下载 `Yundu-版本号-macOS-universal.zip`，支持 Apple 芯片与 Intel Mac。主程序的最低部署目标为 macOS 13。可选网络扩展的兼容范围取决于 ProxyBridge。
@@ -37,6 +41,10 @@ macOS 原生按应用代理启动台。选好本机的代理客户端，从一�
 ## PAC 与浏览器登录
 
 浏览器打开授权页时沿用自己的线路。在 **PAC 配置** 中选应用，可查看登录域名、可选登录方式和原生服务域名，复制规则到代理客户端后点 **重新检查**。使用浏览器独立代理时，还需核对该浏览器的设置。请让 `localhost`、`127.0.0.1` 和 `::1` 保持直连，以便浏览器把授权结果交回本机 App。
+
+<p align="center">
+  <img src="docs/images/pac.png" width="600" alt="云渡 PAC 配置：查看 Codex 登录域名的首选线路并复制登录规则">
+</p>
 
 ## 排查与反馈
 
